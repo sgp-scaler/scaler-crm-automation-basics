@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scaler CRM - Combined Automation Claude
 // @namespace    http://tampermonkey.net/
-// @version      5.3
+// @version      5.4
 // @description  DNP (+notes) + Call Lead + OTG + WhatsApp DNP
 // @match        https://sales.crm.scaler.com/*
 // @match        https://web.whatsapp.com/*
@@ -17,7 +17,7 @@
     if (window.__SCALER_CRM_COMBINED__) return;
     window.__SCALER_CRM_COMBINED__ = true;
 
-    const SCRIPT_VERSION = '5.3';
+    const SCRIPT_VERSION = '5.4';
     const CRM_ORIGIN = 'https://sales.crm.scaler.com';
     const WA_ORIGIN = 'https://web.whatsapp.com';
     const IS_CRM = window.location.origin === CRM_ORIGIN;
@@ -26,25 +26,31 @@
 
     // =========================================================
     // SHARED: TRACKING
-    // Events are sent only AFTER an action completes successfully.
+    // - Old trackers (track-click / track-feature) get exactly the same pings
+    //   as before, so the existing numbers keep counting.
+    // - The new log-activity function gets one detailed row per action
+    //   (who, which button, ok/failed) in the crm_usage_log table.
+    // Pings are fire-and-forget and sent after the action: they never slow it down.
     // =========================================================
 
-    const CLICK_TRACKER_URL = 'https://zisxaykwhdfxvitbgsjq.supabase.co/functions/v1/track-click';
-    const FEATURE_TRACKER_URL = 'https://zisxaykwhdfxvitbgsjq.supabase.co/functions/v1/track-feature';
+    const SUPABASE_FUNCTIONS_URL = 'https://zisxaykwhdfxvitbgsjq.supabase.co/functions/v1';
+    const CLICK_TRACKER_URL = `${SUPABASE_FUNCTIONS_URL}/track-click`;
+    const FEATURE_TRACKER_URL = `${SUPABASE_FUNCTIONS_URL}/track-feature`;
+    const ACTIVITY_LOG_URL = `${SUPABASE_FUNCTIONS_URL}/log-activity`;
 
-    function postEvent(url, action) {
+    function postJson(url, body, label) {
         fetch(url, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ action }),
+            body: JSON.stringify(body),
             keepalive: true
         }).then(response => {
-            if (!response.ok) console.warn('[CRM Combined] Tracking returned status:', response.status, action);
-        }).catch(error => console.warn('[CRM Combined] Tracking failed:', action, error));
+            if (!response.ok) console.warn('[CRM Combined] Tracking returned status:', response.status, label);
+        }).catch(error => console.warn('[CRM Combined] Tracking failed:', label, error));
     }
 
-    const trackClick = action => postEvent(CLICK_TRACKER_URL, action);
-    const trackFeature = action => postEvent(FEATURE_TRACKER_URL, action);
+    const trackClick = action => postJson(CLICK_TRACKER_URL, { action }, action);
+    const trackFeature = action => postJson(FEATURE_TRACKER_URL, { action }, action);
 
     // =========================================================
     // SHARED: HELPERS
@@ -273,9 +279,232 @@
             throw new Error(`"${title}" was not submitted. The form says:\n- ${formErrors(root).join('\n- ')}`);
         }
 
+        // =========================================================
+        // WHO IS USING IT
+        // Name + email are read from the CRM's avatar menu (top right).
+        // The menu is opened invisibly once per page load, then closed.
+        // =========================================================
+
+        const IDENTITY_KEY = 'scalerCrm.identity';
+        const USER_INFO_SELECTOR = '[class*="_userInfoContent_"]';
+        const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+        function loadIdentity() {
+            try {
+                const saved = JSON.parse(localStorage.getItem(IDENTITY_KEY) || 'null');
+                return saved && (saved.name || saved.email) ? saved : null;
+            } catch (e) {
+                return null;
+            }
+        }
+
+        let identity = loadIdentity();
+
+        function rememberIdentity(info) {
+            if (!info) return;
+            identity = info;
+            try { localStorage.setItem(IDENTITY_KEY, JSON.stringify(info)); } catch (e) { /* ignore */ }
+        }
+
+        // Works even when the menu is closed: once opened, the CRM keeps it in the page.
+        function readIdentityFromMenu() {
+            const box = document.querySelector(USER_INFO_SELECTOR);
+            if (!box) return null;
+            const name = box.querySelector('[class*="_nameTitle_"]')?.textContent.trim() || '';
+            const email = [...box.querySelectorAll('span')]
+                .map(el => el.textContent.trim())
+                .find(text => EMAIL_PATTERN.test(text)) || '';
+            return name || email ? { name, email: email.toLowerCase() } : null;
+        }
+
+        function findAvatarButton() {
+            return [...document.querySelectorAll('button.ant-dropdown-trigger')]
+                .find(btn => isVisible(btn) && btn.querySelector('.ant-avatar')) || null;
+        }
+
+        function isUserMenuOpen() {
+            const dropdown = document.querySelector(USER_INFO_SELECTOR)?.closest('.ant-dropdown');
+            return !!dropdown && !dropdown.classList.contains('ant-dropdown-hidden') && isVisible(dropdown);
+        }
+
+        async function probeIdentity() {
+            const fromPage = readIdentityFromMenu();
+            if (fromPage) {
+                rememberIdentity(fromPage);
+                return identity;
+            }
+
+            const avatar = await waitFor(findAvatarButton, 'CRM avatar button', 20000).catch(() => null);
+            if (!avatar) {
+                console.warn('[CRM Combined] Avatar button not found; using saved name:', identity?.name || 'unknown');
+                return identity;
+            }
+
+            // Keep the menu invisible while we read it.
+            const hide = document.createElement('style');
+            hide.textContent = `.ant-dropdown:has(${USER_INFO_SELECTOR}) {
+                opacity: 0 !important; pointer-events: none !important; transition: none !important; }`;
+            document.head.appendChild(hide);
+
+            try {
+                avatar.click();
+                const info = await waitFor(readIdentityFromMenu, 'user info in avatar menu', 3000).catch(() => null);
+                if (info) rememberIdentity(info);
+                else console.warn('[CRM Combined] Could not read name from avatar menu; using saved name.');
+            } finally {
+                if (isUserMenuOpen()) avatar.click();
+                const closed = await waitFor(() => !isUserMenuOpen(), 'avatar menu to close', 1500).catch(() => false);
+                if (!closed) {
+                    document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+                    document.body.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+                }
+                await sleep(400); // let the close animation finish while still hidden
+                hide.remove();
+            }
+
+            console.log('[CRM Combined] Logged in as:', identity?.name || 'unknown', identity?.email || '');
+            return identity;
+        }
+
+        let identityCheck = null;
+        function refreshIdentity() {
+            if (!identityCheck) {
+                identityCheck = probeIdentity()
+                    .catch(err => { console.warn('[CRM Combined] Identity check failed:', err); return identity; })
+                    .finally(() => { identityCheck = null; });
+            }
+            return identityCheck;
+        }
+
+        // =========================================================
+        // ACTIVITY LOG (new) + old trackers
+        // action: DNP | CALL_LEAD | OTG | WHATSAPP_DNP
+        // detail: which button, e.g. "DNP 2x", "Busy 1x", "SWO", "Student"
+        // =========================================================
+
+        const LEGACY_TRACKERS = {
+            DNP: () => trackClick('DNP'),
+            CALL_LEAD: () => trackClick('CALL_LEAD'),
+            OTG: () => trackFeature('OTG_BUTTON'),
+            WHATSAPP_DNP: () => trackFeature('WHATSAPP_DNP')
+        };
+
+        async function logActivity(action, detail, status, error) {
+            const fromPage = readIdentityFromMenu();
+            if (fromPage) rememberIdentity(fromPage);
+            // A click in the first seconds after page load: give the name check a moment.
+            if (!identity) await Promise.race([refreshIdentity(), sleep(3000)]);
+
+            postJson(ACTIVITY_LOG_URL, {
+                action,
+                detail: detail || null,
+                status,
+                error: error ? String(error).slice(0, 300) : null,
+                bda_name: identity?.name || 'unknown',
+                bda_email: identity?.email || null,
+                script_version: SCRIPT_VERSION
+            }, `${action} / ${detail} (${status})`);
+        }
+
+        function trackSuccess(action, detail) {
+            LEGACY_TRACKERS[action]?.();
+            logActivity(action, detail, 'ok');
+        }
+
+        function trackFailure(action, detail, err) {
+            logActivity(action, detail, 'failed', err?.message || err);
+        }
+
+        // ---------------- Look & feel ----------------
+
+        const ACCENTS = {
+            dnp: { color: '#6366f1', soft: 'rgba(99,102,241,.12)' },
+            call: { color: '#0ea5e9', soft: 'rgba(14,165,233,.14)' },
+            otg: { color: '#f43f5e', soft: 'rgba(244,63,94,.12)' },
+            whatsapp: { color: '#22c55e', soft: 'rgba(34,197,94,.12)' }
+        };
+
+        function injectStyles() {
+            if (document.getElementById('scaler-crm-styles')) return;
+            const style = document.createElement('style');
+            style.id = 'scaler-crm-styles';
+            style.textContent = `
+                .scaler-crm-btn {
+                    position: fixed; z-index: 999999;
+                    display: inline-flex; align-items: center; gap: 9px;
+                    height: 40px; padding: 0 16px 0 14px;
+                    border-radius: 10px; border: 1px solid rgba(255,255,255,.08);
+                    background: linear-gradient(180deg, #1f2937 0%, #111827 100%);
+                    color: #f9fafb; cursor: pointer;
+                    font: 600 13px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+                    letter-spacing: .2px; white-space: nowrap;
+                    box-shadow: 0 1px 2px rgba(0,0,0,.25), 0 8px 20px -6px rgba(17,24,39,.45);
+                    transition: transform .12s ease, box-shadow .12s ease, background .12s ease;
+                }
+                .scaler-crm-btn::before {
+                    content: ''; width: 8px; height: 8px; border-radius: 50%; flex: none;
+                    background: var(--scm-accent); box-shadow: 0 0 0 3px var(--scm-accent-soft);
+                }
+                .scaler-crm-btn:hover:not(:disabled) {
+                    background: linear-gradient(180deg, #273244 0%, #161e2e 100%);
+                    transform: translateY(-1px);
+                    box-shadow: 0 2px 4px rgba(0,0,0,.25), 0 12px 24px -8px rgba(17,24,39,.55);
+                }
+                .scaler-crm-btn:active:not(:disabled) { transform: translateY(0); }
+                .scaler-crm-btn:disabled { cursor: wait; opacity: .75; }
+                .scaler-crm-btn.is-busy::after {
+                    content: ''; width: 12px; height: 12px; border-radius: 50%; flex: none; margin-left: auto;
+                    border: 2px solid rgba(255,255,255,.25); border-top-color: #fff;
+                    animation: scm-spin .7s linear infinite;
+                }
+                .scaler-crm-btn .scm-caret { opacity: .55; font-size: 10px; margin-left: auto; }
+                @keyframes scm-spin { to { transform: rotate(360deg); } }
+                @keyframes scm-pop { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
+
+                .scaler-crm-menu {
+                    position: fixed; z-index: 1000000; min-width: 290px; padding: 10px;
+                    background: #fff; color: #111827;
+                    border: 1px solid #e5e7eb; border-radius: 12px;
+                    box-shadow: 0 16px 40px -8px rgba(17,24,39,.25), 0 2px 6px rgba(17,24,39,.06);
+                    font: 13px/1.3 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+                    animation: scm-pop .12s ease-out;
+                }
+                .scm-title {
+                    padding: 2px 4px 8px; font-size: 11px; font-weight: 700;
+                    letter-spacing: .6px; text-transform: uppercase; color: #6b7280;
+                }
+                .scm-row {
+                    display: grid; grid-template-columns: 84px repeat(3, 1fr);
+                    gap: 6px; align-items: center; padding: 3px 2px;
+                }
+                .scm-row-label { font-weight: 600; color: #374151; padding-left: 2px; }
+                .scm-chip, .scm-item, .scm-wide {
+                    cursor: pointer; font: inherit; font-weight: 600; color: #1f2937;
+                    border: 1px solid #e5e7eb; background: #f9fafb; border-radius: 8px;
+                    transition: background .1s ease, border-color .1s ease, color .1s ease;
+                }
+                .scm-chip { height: 32px; padding: 0 6px; }
+                .scm-chip.scm-span-all { grid-column: 2 / -1; }
+                .scm-chip:hover, .scm-item:hover {
+                    background: var(--scm-accent-soft); border-color: var(--scm-accent); color: var(--scm-accent);
+                }
+                .scm-divider { height: 1px; background: #f0f1f3; margin: 8px 2px; }
+                .scm-wide {
+                    display: block; width: 100%; height: 36px; background: #fff;
+                    border-color: #d1d5db; color: #374151;
+                }
+                .scm-wide:hover { background: #111827; border-color: #111827; color: #fff; }
+                .scm-item {
+                    display: block; width: 100%; height: 36px; padding: 0 12px; margin: 4px 0;
+                    text-align: left;
+                }
+            `;
+            document.head.appendChild(style);
+        }
+
         // ---------------- Fixed buttons + menus ----------------
 
-        function createFixedButton({ id, text, top, right, background }) {
+        function createFixedButton({ id, text, top, right, width, accent, caret = false }) {
             const existing = document.getElementById(id);
             if (existing) return existing;
 
@@ -283,34 +512,45 @@
             btn.id = id;
             btn.type = 'button';
             btn.className = 'scaler-crm-btn';
-            btn.textContent = text;
             btn.dataset.label = text;
-            btn.style.cssText = `
-                position: fixed; top: ${top}px; right: ${right}px; z-index: 999999;
-                padding: 12px 18px; background: ${background}; color: #fff;
-                border: 0; border-radius: 8px; cursor: pointer;
-                font-size: 14px; font-weight: 700; box-shadow: 0 4px 10px rgba(0,0,0,.2);
-            `;
-            btn.addEventListener('mouseenter', () => { if (!btn.disabled) btn.style.opacity = '0.85'; });
-            btn.addEventListener('mouseleave', () => { if (!btn.disabled) btn.style.opacity = '1'; });
+            btn.dataset.caret = caret ? '1' : '';
+            btn.style.top = `${top}px`;
+            btn.style.right = `${right}px`;
+            btn.style.width = `${width}px`;
+            btn.style.setProperty('--scm-accent', ACCENTS[accent].color);
+            btn.style.setProperty('--scm-accent-soft', ACCENTS[accent].soft);
+            renderLabel(btn, text);
             document.body.appendChild(btn);
             return btn;
         }
 
-        function setBusy(btn, busy, busyText) {
-            btn.disabled = busy;
-            btn.style.opacity = busy ? '0.6' : '1';
-            btn.style.cursor = busy ? 'wait' : 'pointer';
-            btn.textContent = busy && busyText ? busyText : btn.dataset.label;
+        function renderLabel(btn, text) {
+            btn.textContent = text;
+            if (btn.dataset.caret) {
+                const caret = document.createElement('span');
+                caret.className = 'scm-caret';
+                caret.textContent = '▼';
+                btn.appendChild(caret);
+            }
         }
 
-        async function runAction(btn, name, fn) {
+        function setBusy(btn, busy, busyText) {
+            btn.disabled = busy;
+            btn.classList.toggle('is-busy', busy);
+            if (busy && busyText) btn.textContent = busyText;
+            else renderLabel(btn, btn.dataset.label);
+        }
+
+        // Runs one automation with the button locked, then logs it (ok or failed).
+        async function runAction(btn, name, fn, track) {
             if (btn.disabled) return;
             setBusy(btn, true);
             try {
                 await fn();
+                if (track) trackSuccess(track.action, track.detail);
             } catch (err) {
                 console.error(`[CRM Combined] ${name} stopped:`, err);
+                if (track) trackFailure(track.action, track.detail, err);
                 alert(`${name} stopped.\n\n${err.message}\n\nPlease check the CRM form.`);
             } finally {
                 setBusy(btn, false);
@@ -321,7 +561,7 @@
             document.querySelectorAll('.scaler-crm-menu').forEach(menu => menu.remove());
         }
 
-        function toggleMenu(anchor, menuId, build) {
+        function toggleMenu(anchor, menuId, title, build) {
             if (document.getElementById(menuId)) {
                 closeAllMenus();
                 return;
@@ -332,29 +572,25 @@
             const menu = document.createElement('div');
             menu.id = menuId;
             menu.className = 'scaler-crm-menu';
-            menu.style.cssText = `
-                position: fixed; top: ${rect.bottom + 6}px;
-                right: ${Math.max(8, window.innerWidth - rect.right)}px;
-                z-index: 1000000; min-width: 230px; padding: 6px;
-                background: #fff; color: #222; border: 1px solid #d9d9d9;
-                border-radius: 8px; box-shadow: 0 6px 18px rgba(0,0,0,.18);
-                font-size: 13px;
-            `;
+            menu.style.top = `${rect.bottom + 8}px`;
+            menu.style.right = `${Math.max(8, window.innerWidth - rect.right)}px`;
+            menu.style.setProperty('--scm-accent', anchor.style.getPropertyValue('--scm-accent'));
+            menu.style.setProperty('--scm-accent-soft', anchor.style.getPropertyValue('--scm-accent-soft'));
+
+            const heading = document.createElement('div');
+            heading.className = 'scm-title';
+            heading.textContent = title;
+            menu.appendChild(heading);
+
             build(menu);
             document.body.appendChild(menu);
         }
 
-        function menuButton(text, onClick, extraStyle = '') {
+        function menuButton(text, onClick, className) {
             const option = document.createElement('button');
             option.type = 'button';
+            option.className = className;
             option.textContent = text;
-            option.style.cssText = `
-                display: block; width: 100%; padding: 9px 12px; text-align: left;
-                background: #fff; color: #222; border: 0; border-radius: 5px;
-                cursor: pointer; font-size: 13px; ${extraStyle}
-            `;
-            option.addEventListener('mouseenter', () => { option.style.background = '#f3f3f3'; });
-            option.addEventListener('mouseleave', () => { option.style.background = '#fff'; });
             option.addEventListener('click', event => {
                 event.stopPropagation();
                 closeAllMenus();
@@ -498,16 +734,17 @@
         // DNP (+ NOTES)
         // 1. Notes & Tasks → + Note → type note → Submit
         // 2. Processes → Call Attempted → Call Connected: No → Submit
-        // 3. Log ONE DNP event
+        // 3. Log it (action DNP, detail = the note, e.g. "Busy 2x")
         // =========================================================
 
-        // Edit these to change the menu. `note` is the text written to the CRM.
-        const DNP_NOTE_TYPES = [
-            { label: 'DNP', note: 'DNP' },
-            { label: 'Fwd to VM', note: 'Fwd to voicemail' },
-            { label: 'SWO', note: 'SWO' }
+        // Edit these to change the menu. `note` is the text written to the CRM;
+        // with counts it becomes "<note> 1x", "<note> 2x", ...
+        const DNP_OPTIONS = [
+            { label: 'DNP', note: 'DNP', counts: [1, 2, 3] },
+            { label: 'Fwd to VM', note: 'Fwd to voicemail', counts: [1, 2] },
+            { label: 'Busy', note: 'Busy', counts: [1, 2] },
+            { label: 'SWO', note: 'SWO', counts: null }
         ];
-        const DNP_COUNTS = [1, 2, 3];
 
         async function processDNP(noteText) {
             console.log('[DNP] Start', noteText ? `with note "${noteText}"` : 'without note');
@@ -525,37 +762,39 @@
                 throw err;
             }
 
-            trackClick('DNP');
             console.log('[DNP] Done ✅');
         }
 
         function buildDnpMenu(menu, dnpBtn) {
-            const runDnp = note => runAction(dnpBtn, 'DNP', () => processDNP(note));
+            const runDnp = note => runAction(dnpBtn, 'DNP', () => processDNP(note), {
+                action: 'DNP',
+                detail: note || 'No note'
+            });
 
-            DNP_NOTE_TYPES.forEach(type => {
+            DNP_OPTIONS.forEach(option => {
                 const row = document.createElement('div');
-                row.style.cssText = 'display:flex; align-items:center; gap:6px; padding:3px 4px;';
+                row.className = 'scm-row';
 
                 const label = document.createElement('span');
-                label.textContent = type.label;
-                label.style.cssText = 'width:78px; font-weight:600;';
+                label.className = 'scm-row-label';
+                label.textContent = option.label;
                 row.appendChild(label);
 
-                DNP_COUNTS.forEach(count => {
-                    row.appendChild(menuButton(
-                        `${count}x`,
-                        () => runDnp(`${type.note} ${count}x`),
-                        'flex:1; width:auto; text-align:center; border:1px solid #d9d9d9; padding:7px 0;'
-                    ));
-                });
+                if (option.counts) {
+                    option.counts.forEach(count => {
+                        row.appendChild(menuButton(`${count}x`, () => runDnp(`${option.note} ${count}x`), 'scm-chip'));
+                    });
+                } else {
+                    row.appendChild(menuButton(option.label, () => runDnp(option.note), 'scm-chip scm-span-all'));
+                }
 
                 menu.appendChild(row);
             });
 
             const divider = document.createElement('div');
-            divider.style.cssText = 'border-top:1px solid #eee; margin:6px 0 4px;';
+            divider.className = 'scm-divider';
             menu.appendChild(divider);
-            menu.appendChild(menuButton('DNP without note', () => runDnp(null), 'color:#666;'));
+            menu.appendChild(menuButton('DNP without note', () => runDnp(null), 'scm-wide'));
         }
 
         // =========================================================
@@ -573,7 +812,6 @@
             const okButton = await waitFor(() => findButton('OK'), 'OK button', 20000);
             okButton.click();
 
-            trackClick('CALL_LEAD');
             console.log('[CALL] Done ✅');
         }
 
@@ -713,7 +951,6 @@
             console.log('[OTG] All fields validated. Submitting…');
 
             await submitDrawer(root, 'Call Attempted');
-            trackFeature('OTG_BUTTON');
             console.log(`[OTG] Submitted: ${reason.label}`);
         }
 
@@ -721,7 +958,11 @@
             OTG_REASONS.forEach(reason => {
                 menu.appendChild(menuButton(
                     reason.label,
-                    () => runAction(otgBtn, 'OTG automation', () => runOTG(reason))
+                    () => runAction(otgBtn, 'OTG automation', () => runOTG(reason), {
+                        action: 'OTG',
+                        detail: reason.label
+                    }),
+                    'scm-item'
                 ));
             });
         }
@@ -752,7 +993,8 @@
 
         function getBdaName() {
             const saved = (localStorage.getItem(BDA_NAME_KEY) || '').trim();
-            return saved || askForBdaName('');
+            // Suggest the first name from the CRM login.
+            return saved || askForBdaName((identity?.name || '').split(/\s+/)[0]);
         }
 
         function getLeadName() {
@@ -822,22 +1064,24 @@
                 };
 
                 copyPhoneToClipboard(phone);
-                setBusy(button, true, '⏳ OPENING...');
+                setBusy(button, true, 'Opening WhatsApp');
 
                 sendToWhatsApp(job)
                     .then(mode => {
                         console.log(WA_LOG, 'WhatsApp:', mode);
-                        trackFeature('WHATSAPP_DNP');
-                        button.textContent = '✅ SENT TO WHATSAPP';
+                        trackSuccess('WHATSAPP_DNP', 'WhatsApp DNP');
+                        button.textContent = '✓ Sent to WhatsApp';
                         return sleep(1200);
                     })
                     .catch(error => {
                         console.error(WA_LOG, error);
+                        trackFailure('WHATSAPP_DNP', 'WhatsApp DNP', error);
                         alert('WhatsApp DNP failed:\n\n' + error.message);
                     })
                     .finally(() => setBusy(button, false));
             } catch (error) {
                 console.error(WA_LOG, error);
+                trackFailure('WHATSAPP_DNP', 'WhatsApp DNP', error);
                 alert('WhatsApp DNP failed:\n\n' + error.message);
                 setBusy(button, false);
             }
@@ -851,32 +1095,44 @@
             if (!document.body) return;
             clearInterval(initInterval);
 
+            injectStyles();
+
             const dnpBtn = createFixedButton({
-                id: 'crm-dnp-btn', text: '📞 DNP ▾', top: 20, right: 350, background: '#1677ff'
+                id: 'crm-dnp-btn', text: 'DNP', top: 20, right: 350, width: 132, accent: 'dnp', caret: true
             });
             dnpBtn.addEventListener('click', event => {
                 event.stopPropagation();
-                if (!dnpBtn.disabled) toggleMenu(dnpBtn, 'crm-dnp-menu', menu => buildDnpMenu(menu, dnpBtn));
+                if (!dnpBtn.disabled) {
+                    toggleMenu(dnpBtn, 'crm-dnp-menu', 'Log a DNP · adds note', menu => buildDnpMenu(menu, dnpBtn));
+                }
             });
 
             const callBtn = createFixedButton({
-                id: 'crm-call-btn', text: '☎️ Call Lead', top: 70, right: 350, background: '#52c41a'
+                id: 'crm-call-btn', text: 'Call Lead', top: 70, right: 350, width: 132, accent: 'call'
             });
-            callBtn.addEventListener('click', () => runAction(callBtn, 'Call Lead', callLead));
+            callBtn.addEventListener('click', () => runAction(callBtn, 'Call Lead', callLead, {
+                action: 'CALL_LEAD',
+                detail: 'Call Lead'
+            }));
 
             const otgBtn = createFixedButton({
-                id: 'crm-otg-standalone-btn', text: '🚫 OTG', top: 20, right: 470, background: '#cf1322'
+                id: 'crm-otg-standalone-btn', text: 'OTG', top: 20, right: 494, width: 152, accent: 'otg', caret: true
             });
             otgBtn.addEventListener('click', event => {
                 event.stopPropagation();
-                if (!otgBtn.disabled) toggleMenu(otgBtn, 'crm-otg-menu', menu => buildOtgMenu(menu, otgBtn));
+                if (!otgBtn.disabled) {
+                    toggleMenu(otgBtn, 'crm-otg-menu', 'Mark OTG · reason', menu => buildOtgMenu(menu, otgBtn));
+                }
             });
 
             const waBtn = createFixedButton({
-                id: 'scaler-open-whatsapp', text: '📱 WHATSAPP DNP', top: 70, right: 480, background: '#25D366'
+                id: 'scaler-open-whatsapp', text: 'WhatsApp DNP', top: 70, right: 494, width: 152, accent: 'whatsapp'
             });
             waBtn.title = 'Shift+click to change the name used in the message';
             waBtn.addEventListener('click', event => onWhatsAppClick(event, waBtn));
+
+            // Find out who is logged in (once per page load, invisible).
+            setTimeout(refreshIdentity, 1500);
 
             console.log('[CRM Combined] All CRM buttons initialized.');
         }, 300);
