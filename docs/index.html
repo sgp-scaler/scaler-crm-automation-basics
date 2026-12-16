@@ -1,0 +1,629 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>CRM Automation Usage</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/d3/7.8.5/d3.min.js"></script>
+<style>
+:root {
+  --bg: #f7f7f8; --panel: #ffffff; --fg: #17171c; --muted: #6b6b76; --line: #e4e4e9;
+  --grid: #ececf0; --ok: #15803d; --bad: #c2410c; --accent: #4f46e5; --tip: #ffffff;
+  --shadow: 0 8px 24px rgba(20, 20, 40, .12);
+  --c-call: #0ea5e9; --c-dnp: #6366f1; --c-otg: #f43f5e; --c-wa: #22c55e; --c-ref: #8b8b96;
+  --serif: Georgia, "Iowan Old Style", "Times New Roman", serif;
+  --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  --radius: 12px;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #111114; --panel: #1a1a1f; --fg: #ececf1; --muted: #9a9aa6; --line: #2c2c34;
+    --grid: #26262d; --ok: #4ade80; --bad: #fb923c; --accent: #818cf8; --tip: #222229;
+    --shadow: 0 8px 24px rgba(0, 0, 0, .45); --c-ref: #a1a1aa;
+  }
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--bg); color: var(--fg); font-family: var(--sans); font-size: 15px; }
+button, input { font: inherit; color: inherit; }
+.wrap { max-width: 1180px; margin: 0 auto; padding: 28px 16px 64px; display: flex; flex-direction: column; gap: 32px; }
+h1 { font-family: var(--serif); font-weight: 400; font-size: 34px; margin: 0; }
+h2 { font-size: 18px; font-weight: 600; margin: 0; }
+.muted { color: var(--muted); }
+.small { font-size: 13px; }
+.lede { font-size: 19px; line-height: 1.45; margin: 10px 0 6px; max-width: 64ch; }
+.lede b { font-weight: 600; font-variant-numeric: tabular-nums; }
+.topbar { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; justify-content: space-between; }
+.status { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); }
+.dot.stale { background: var(--bad); }
+.linkbtn { background: none; border: 1px solid var(--line); border-radius: 8px; padding: 4px 10px; cursor: pointer; font-size: 13px; color: var(--muted); }
+.linkbtn:hover { color: var(--fg); }
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 18px; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.card .label { font-size: 13px; color: var(--muted); }
+.card .big { font-family: var(--serif); font-size: 32px; line-height: 1.15; font-variant-numeric: tabular-nums; }
+.card .chg { font-size: 13px; color: var(--muted); }
+.chg b { font-weight: 600; }
+.good { color: var(--ok); } .bad { color: var(--bad); }
+.section { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.head { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; }
+.toggle { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.toggle button { border: 0; background: transparent; padding: 5px 12px; font-size: 13px; color: var(--muted); cursor: pointer; }
+.toggle button + button { border-left: 1px solid var(--line); }
+.toggle button.on { background: var(--panel); color: var(--fg); font-weight: 600; }
+.legend { display: flex; flex-wrap: wrap; gap: 6px 16px; list-style: none; margin: 0; padding: 0; font-size: 13px; color: var(--muted); }
+.legend li { display: inline-flex; align-items: center; gap: 6px; }
+.sw { width: 10px; height: 10px; border-radius: 2px; display: inline-block; flex: none; }
+.sw.line { height: 0; width: 14px; border-top: 2px dashed var(--c-ref); border-radius: 0; }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px; min-width: 0; }
+.chart { position: relative; width: 100%; min-height: 240px; }
+.chart svg { display: block; overflow: visible; }
+.chart text { fill: var(--muted); font-size: 12px; font-family: var(--sans); }
+.chart .domain { stroke: var(--line); }
+.chart .tick line { stroke: var(--grid); }
+.chart .lbl { fill: var(--fg); }
+.tip { position: absolute; pointer-events: none; background: var(--tip); border: 1px solid var(--line); box-shadow: var(--shadow); border-radius: 8px; padding: 8px 10px; font-size: 12px; white-space: nowrap; z-index: 5; }
+.tip .t { font-weight: 600; margin-bottom: 4px; }
+.tip .r { display: flex; justify-content: space-between; gap: 16px; font-variant-numeric: tabular-nums; }
+.tip .r span:first-child { color: var(--muted); }
+.two { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 24px; }
+.tablewrap { overflow-x: auto; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); }
+table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; font-size: 14px; }
+th, td { padding: 9px 12px; text-align: right; border-bottom: 1px solid var(--line); white-space: nowrap; }
+th { font-size: 12px; font-weight: 600; color: var(--muted); position: sticky; top: 0; background: var(--panel); }
+th.sort { cursor: pointer; user-select: none; }
+th.sort:hover { color: var(--fg); }
+th.sorted::after { content: " ↓"; }
+th.sorted.asc::after { content: " ↑"; }
+tbody tr:last-child td { border-bottom: 0; }
+tbody tr:hover td { background: color-mix(in srgb, var(--accent) 6%, transparent); }
+.l { text-align: left; }
+.name { display: inline-flex; align-items: center; gap: 8px; font-weight: 500; }
+.rank { display: inline-flex; width: 22px; height: 22px; border-radius: 50%; align-items: center; justify-content: center; font-size: 12px; background: var(--grid); color: var(--muted); }
+.rank.r1 { background: #f5c542; color: #3b2f00; } .rank.r2 { background: #c9ccd3; color: #23252b; } .rank.r3 { background: #d89b6a; color: #2e1a0a; }
+.mix { display: inline-flex; width: 90px; height: 8px; border-radius: 4px; overflow: hidden; background: var(--grid); vertical-align: middle; }
+.mix span { height: 100%; }
+.pill { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; background: var(--grid); color: var(--muted); }
+.pill.warn { background: color-mix(in srgb, var(--bad) 18%, transparent); color: var(--bad); }
+.search { border: 1px solid var(--line); background: var(--panel); border-radius: 8px; padding: 6px 10px; min-width: 220px; max-width: 100%; }
+.note { font-size: 13px; color: var(--muted); margin: 0; line-height: 1.5; }
+.err { color: var(--bad); font-size: 14px; }
+.skel { color: transparent !important; background: var(--grid); border-radius: 6px; min-height: 1em; display: inline-block; min-width: 3ch; }
+/* Lock screen */
+.lock { min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 16px; }
+.lockbox { background: var(--panel); border: 1px solid var(--line); border-radius: 16px; padding: 28px; width: 100%; max-width: 380px; display: flex; flex-direction: column; gap: 14px; box-shadow: var(--shadow); }
+.lockbox input { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; background: var(--bg); }
+.lockbox button { border: 0; border-radius: 8px; padding: 10px 12px; background: var(--accent); color: #fff; font-weight: 600; cursor: pointer; }
+.lockbox button:disabled { opacity: .6; cursor: default; }
+[hidden] { display: none !important; }
+</style>
+</head>
+<body>
+
+<div class="lock" id="lock">
+  <form class="lockbox" id="lockForm">
+    <h1 style="font-size:26px">CRM Automation Usage</h1>
+    <p class="muted small" style="margin:0">Enter the passcode to view the live dashboard.</p>
+    <input id="pass" type="password" autocomplete="current-password" placeholder="Passcode" aria-label="Passcode" required>
+    <button id="unlock" type="submit">View dashboard</button>
+    <p class="err" id="lockErr" hidden></p>
+  </form>
+</div>
+
+<main class="wrap" id="app" hidden>
+  <header>
+    <div class="topbar">
+      <span class="status"><span class="dot" id="dot"></span><span id="updated">Loading…</span></span>
+      <button class="linkbtn" id="lockBtn" type="button">Lock</button>
+    </div>
+    <h1 style="margin-top:12px">CRM Automation Usage</h1>
+    <p class="lede" id="lede"><span class="skel">loading</span></p>
+    <p class="note">DNP, Call Lead, OTG and WhatsApp DNP button presses from the Scaler CRM automation script. All dates and hours are IST. Refreshes every minute.</p>
+  </header>
+
+  <section class="cards" id="kpis"></section>
+
+  <section class="section">
+    <h2>Adoption</h2>
+    <div class="cards" id="adoption"></div>
+    <p class="note" id="versions"></p>
+  </section>
+
+  <section class="section">
+    <div class="head">
+      <h2>BDA leaderboard</h2>
+      <input class="search" id="search" type="search" placeholder="Search name or email" aria-label="Search BDAs">
+    </div>
+    <div class="tablewrap">
+      <table id="people">
+        <thead><tr>
+          <th class="l">#</th>
+          <th class="l sort" data-k="person">BDA</th>
+          <th class="l sort" data-k="email">Email</th>
+          <th class="sort" data-k="today">Today</th>
+          <th class="sort" data-k="last_7">Last 7 days</th>
+          <th class="sort" data-k="last_30">Last 30 days</th>
+          <th class="sort sorted" data-k="all_time">All time</th>
+          <th class="sort" data-k="call_lead">Call Lead</th>
+          <th class="sort" data-k="dnp">DNP</th>
+          <th class="sort" data-k="otg">OTG</th>
+          <th class="sort" data-k="whatsapp_dnp">WhatsApp</th>
+          <th class="l">Mix</th>
+          <th class="sort" data-k="active_days">Active days</th>
+          <th class="l sort" data-k="top_button">Top button</th>
+          <th class="l sort" data-k="last_used">Last used</th>
+        </tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+    <p class="note">Per-BDA numbers start from script version 5.4 (rolled out in December 2026); older presses were not tagged with a name, so they count in the totals above but not here. Click a column to sort.</p>
+  </section>
+
+  <section class="section">
+    <h2>By feature</h2>
+    <div class="tablewrap">
+      <table id="features">
+        <thead><tr>
+          <th class="l">Feature</th><th>Today</th><th>Last 7 days</th><th>vs prior 7</th>
+          <th>Last 30 days</th><th>vs prior 30</th><th>All time</th><th>Tracked since</th>
+        </tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="section">
+    <div class="head">
+      <h2>Usage over time</h2>
+      <div class="toggle" id="grain">
+        <button type="button" data-g="day" class="on">Daily</button>
+        <button type="button" data-g="week">Weekly</button>
+        <button type="button" data-g="month">Monthly</button>
+      </div>
+    </div>
+    <ul class="legend" id="legend"></ul>
+    <div class="panel"><div class="chart" id="timeline"></div></div>
+    <p class="note">Daily shows the last 60 days. Weeks start on Monday; the current week and month are still in progress.</p>
+  </section>
+
+  <div class="two">
+    <section class="section">
+      <h2>Today, hour by hour</h2>
+      <ul class="legend"><li><span class="sw" style="background:var(--accent)"></span>Today</li><li><span class="sw line"></span>Typical day</li></ul>
+      <div class="panel"><div class="chart" id="todayHours"></div></div>
+      <p class="note">Typical day = average presses in that hour over the days with any use in the last 30 days.</p>
+    </section>
+    <section class="section">
+      <h2>Busiest hours, last 30 days</h2>
+      <p class="note" id="peak"></p>
+      <div class="panel"><div class="chart" id="heatmap"></div></div>
+    </section>
+  </div>
+
+  <section class="section">
+    <h2>Most used buttons, last 30 days</h2>
+    <p class="note">Each DNP note (DNP 2x, Busy 1x, SWO…) and each OTG reason counts as its own button. From version 5.4 on.</p>
+    <div class="panel"><div class="chart" id="buttons" style="min-height:120px"></div></div>
+  </section>
+</main>
+
+<script>
+(() => {
+  'use strict';
+
+  // ---- Settings ----------------------------------------------------------
+  const STATS_URL = 'https://zisxaykwhdfxvitbgsjq.supabase.co/functions/v1/dashboard-stats';
+  const REFRESH_MS = 60 * 1000;
+  const PASS_KEY = 'crmDash.passcode';
+
+  const ACTIONS = [
+    { key: 'CALL_LEAD', label: 'Call Lead', color: 'var(--c-call)', field: 'call_lead' },
+    { key: 'DNP', label: 'DNP', color: 'var(--c-dnp)', field: 'dnp' },
+    { key: 'OTG', label: 'OTG', color: 'var(--c-otg)', field: 'otg' },
+    { key: 'WHATSAPP_DNP', label: 'WhatsApp DNP', color: 'var(--c-wa)', field: 'whatsapp_dnp' },
+  ];
+  const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+
+  // ---- Helpers -----------------------------------------------------------
+  const $ = (id) => document.getElementById(id);
+  const num = d3.format(',');
+  const short = d3.format('~s');
+  const parseDay = d3.utcParse('%Y-%m-%d');
+  const dayLabel = d3.utcFormat('%-d %b %Y');
+  const actionOf = (k) => ACTIONS.find((a) => a.key === k) || { label: k, color: 'var(--c-ref)' };
+  const hour = (h) => String(h).padStart(2, '0') + ':00';
+  const change = (now, before) => (before ? Math.round((100 * (now - before)) / before) : null);
+
+  function el(tag, opts = {}, ...kids) {
+    const e = document.createElement(tag);
+    if (opts.cls) e.className = opts.cls;
+    if (opts.text != null) e.textContent = opts.text;
+    if (opts.style) e.setAttribute('style', opts.style);
+    if (opts.title) e.title = opts.title;
+    for (const k of kids) if (k != null) e.append(k);
+    return e;
+  }
+  function chgEl(v, suffix) {
+    const span = el('span', { cls: 'chg' });
+    if (v == null) { span.append('new'); return span; }
+    span.append(el('b', { cls: v >= 0 ? 'good' : 'bad', text: (v > 0 ? '+' : '') + v + '%' }));
+    if (suffix) span.append(' ' + suffix);
+    return span;
+  }
+
+  // Tooltip that lives inside a chart box.
+  function tooltip(box) {
+    const t = el('div', { cls: 'tip' });
+    t.hidden = true;
+    box.append(t);
+    return {
+      show(ev, title, rows) {
+        t.replaceChildren(el('div', { cls: 't', text: title }));
+        for (const [k, v] of rows) t.append(el('div', { cls: 'r' }, el('span', { text: k }), el('span', { text: v })));
+        t.hidden = false;
+        const r = box.getBoundingClientRect();
+        const x = ev.clientX - r.left, y = ev.clientY - r.top;
+        let left = x + 14;
+        if (left + t.offsetWidth > box.clientWidth) left = Math.max(0, x - 14 - t.offsetWidth);
+        t.style.left = left + 'px';
+        t.style.top = Math.max(0, y - t.offsetHeight - 10) + 'px';
+      },
+      hide() { t.hidden = true; },
+    };
+  }
+
+  // ---- State -------------------------------------------------------------
+  let data = null;
+  let grain = 'day';
+  let sortKey = 'all_time';
+  let sortAsc = false;
+  let timer = null;
+
+  // ---- Loading -----------------------------------------------------------
+  async function fetchStats(passcode) {
+    const res = await fetch(STATS_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ passcode }),
+    });
+    let body = null;
+    try { body = await res.json(); } catch (_) { /* ignore */ }
+    if (res.status === 401) { const e = new Error('Wrong passcode'); e.auth = true; throw e; }
+    if (!res.ok) throw new Error((body && body.error) || 'Could not load (' + res.status + ')');
+    return body;
+  }
+
+  function savedPass() { try { return localStorage.getItem(PASS_KEY) || ''; } catch (_) { return ''; } }
+  function savePass(p) { try { p ? localStorage.setItem(PASS_KEY, p) : localStorage.removeItem(PASS_KEY); } catch (_) {} }
+
+  function showLock(msg) {
+    clearInterval(timer);
+    $('app').hidden = true;
+    $('lock').hidden = false;
+    $('lockErr').hidden = !msg;
+    $('lockErr').textContent = msg || '';
+    $('pass').focus();
+  }
+
+  async function load(passcode, fromLock) {
+    try {
+      const stats = await fetchStats(passcode);
+      savePass(passcode);
+      data = stats;
+      $('lock').hidden = true;
+      $('app').hidden = false;
+      $('dot').classList.remove('stale');
+      renderAll();
+      if (fromLock || !timer) {
+        clearInterval(timer);
+        timer = setInterval(() => { if (!document.hidden) refresh(); }, REFRESH_MS);
+      }
+    } catch (e) {
+      if (e.auth) { savePass(''); showLock('That passcode didn’t work. Ask the dashboard owner for the current one.'); return; }
+      if (fromLock || !data) { showLock(e.message || 'Could not load the dashboard.'); return; }
+      $('dot').classList.add('stale');
+      $('updated').textContent = 'Update failed, showing data from ' + d3.timeFormat('%-I:%M %p')(new Date(data.generated_at)) + '. Retrying…';
+    }
+  }
+  function refresh() { const p = savedPass(); if (p) load(p, false); else showLock(); }
+
+  $('lockForm').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const p = $('pass').value.trim();
+    if (!p) return;
+    $('unlock').disabled = true;
+    $('unlock').textContent = 'Checking…';
+    await load(p, true);
+    $('unlock').disabled = false;
+    $('unlock').textContent = 'View dashboard';
+  });
+  $('lockBtn').addEventListener('click', () => { savePass(''); $('pass').value = ''; data = null; showLock(); });
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && data) refresh(); });
+
+  // ---- Rendering ---------------------------------------------------------
+  function renderAll() {
+    if (!data) return;
+    $('updated').textContent = 'Live · updated ' + d3.timeFormat('%-I:%M:%S %p')(new Date(data.generated_at));
+    renderHeadline();
+    renderAdoption();
+    renderPeople();
+    renderFeatures();
+    renderLegend();
+    renderTimeline();
+    renderTodayHours();
+    renderHeatmap();
+    renderButtons();
+  }
+
+  function renderHeadline() {
+    const all = (data.summary || []).find((r) => r.action === 'ALL');
+    if (!all) { $('lede').textContent = 'No presses yet.'; $('kpis').replaceChildren(); return; }
+    const c7 = change(all.last_7, all.prev_7);
+    const lede = $('lede');
+    lede.replaceChildren('The team pressed the automation buttons ', el('b', { text: num(all.last_7) }), ' times in the last 7 days');
+    if (c7 != null) lede.append(', ', el('b', { cls: c7 >= 0 ? 'good' : 'bad', text: (c7 > 0 ? '+' : '') + c7 + '%' }), ' compared with the 7 days before');
+    const people = data.adoption || {};
+    if (people.active_7) lede.append(', across ', el('b', { text: num(people.active_7) }), ' BDAs on the latest version');
+    lede.append('.');
+
+    const card = (label, value, chg, suffix, foot) => el('div', { cls: 'card' },
+      el('span', { cls: 'label', text: label }),
+      el('span', { cls: 'big', text: value }),
+      chg !== undefined ? chgEl(chg, suffix) : el('span', { cls: 'chg', text: foot || '' }));
+    $('kpis').replaceChildren(
+      card('Today so far', num(all.today), change(all.today, all.yesterday_same_time), 'vs yesterday at this time'),
+      card('Last 7 days', num(all.last_7), c7, 'vs the 7 days before'),
+      card('Last 30 days', num(all.last_30), change(all.last_30, all.prev_30), 'vs the 30 days before'),
+      card('All time', num(all.all_time), undefined, null, 'since ' + dayLabel(parseDay(all.since))));
+  }
+
+  function renderAdoption() {
+    const a = data.adoption || {};
+    const total = a.people_total || 0;
+    const pct = (n) => (total ? Math.round((100 * n) / total) + '% of ' + num(total) : '');
+    const card = (label, value, foot) => el('div', { cls: 'card' },
+      el('span', { cls: 'label', text: label }), el('span', { cls: 'big', text: value }), el('span', { cls: 'chg', text: foot }));
+    $('adoption').replaceChildren(
+      card('BDAs using it', num(total), 'on version 5.4 or later'),
+      card('Active today', num(a.active_today || 0), pct(a.active_today || 0)),
+      card('Active in last 7 days', num(a.active_7 || 0), pct(a.active_7 || 0)),
+      card('New in last 7 days', num(a.new_7 || 0), 'first press this week'));
+    const v = (data.versions || []).map((x) => 'v' + x.version + ': ' + num(x.people) + (x.people === 1 ? ' BDA' : ' BDAs'));
+    $('versions').textContent = v.length ? 'Latest version seen per BDA — ' + v.join(' · ') : '';
+  }
+
+  function renderPeople() {
+    const q = $('search').value.trim().toLowerCase();
+    const all = (data.people || []).slice();
+    // Rank is always by all-time uses, whatever the sort.
+    const rankOf = new Map(all.slice().sort((a, b) => b.all_time - a.all_time || b.last_7 - a.last_7).map((p, i) => [p, i + 1]));
+    let rows = all.filter((p) => !q || (p.person || '').toLowerCase().includes(q) || (p.email || '').toLowerCase().includes(q));
+    rows.sort((a, b) => {
+      const x = a[sortKey], y = b[sortKey];
+      const r = typeof x === 'number' && typeof y === 'number' ? x - y : String(x ?? '').localeCompare(String(y ?? ''));
+      return sortAsc ? r : -r;
+    });
+    document.querySelectorAll('#people th.sort').forEach((th) => {
+      th.classList.toggle('sorted', th.dataset.k === sortKey);
+      th.classList.toggle('asc', th.dataset.k === sortKey && sortAsc);
+    });
+    const tb = document.querySelector('#people tbody');
+    tb.replaceChildren();
+    if (!rows.length) {
+      const td = el('td', { cls: 'l muted', text: q ? 'No BDA matches that search.' : 'No one is on version 5.4 yet.' });
+      td.colSpan = 15;
+      tb.append(el('tr', {}, td));
+      return;
+    }
+    for (const p of rows) {
+      const rank = rankOf.get(p);
+      const mix = el('span', { cls: 'mix', title: ACTIONS.map((a) => a.label + ' ' + num(p[a.field])).join(' · ') });
+      for (const a of ACTIONS) {
+        const w = p.all_time ? (100 * p[a.field]) / p.all_time : 0;
+        if (w > 0) mix.append(el('span', { style: `width:${w}%;background:${a.color}` }));
+      }
+      const last = el('td', { cls: 'l' }, p.last_used || '—');
+      if (p.days_since_last >= 3) last.append(' ', el('span', { cls: 'pill warn', text: p.days_since_last + 'd idle' }));
+      tb.append(el('tr', {},
+        el('td', { cls: 'l' }, el('span', { cls: 'rank' + (rank <= 3 ? ' r' + rank : ''), text: String(rank) })),
+        el('td', { cls: 'l' }, el('span', { cls: 'name', text: p.person || 'unknown' })),
+        el('td', { cls: 'l muted', text: p.email || '—' }),
+        el('td', { text: num(p.today) }),
+        el('td', { text: num(p.last_7) }),
+        el('td', { text: num(p.last_30) }),
+        el('td', {}, el('b', { text: num(p.all_time) })),
+        el('td', { text: num(p.call_lead) }),
+        el('td', { text: num(p.dnp) }),
+        el('td', { text: num(p.otg) }),
+        el('td', { text: num(p.whatsapp_dnp) }),
+        el('td', { cls: 'l' }, mix),
+        el('td', { text: num(p.active_days) }),
+        el('td', { cls: 'l', text: p.top_button || '—' }),
+        last));
+    }
+  }
+  document.querySelectorAll('#people th.sort').forEach((th) => th.addEventListener('click', () => {
+    const k = th.dataset.k;
+    if (k === sortKey) sortAsc = !sortAsc; else { sortKey = k; sortAsc = ['person', 'email', 'top_button'].includes(k); }
+    renderPeople();
+  }));
+  $('search').addEventListener('input', () => data && renderPeople());
+
+  function renderFeatures() {
+    const tb = document.querySelector('#features tbody');
+    tb.replaceChildren();
+    for (const r of (data.summary || []).filter((x) => x.action !== 'ALL')) {
+      const a = actionOf(r.action);
+      const c7 = change(r.last_7, r.prev_7), c30 = change(r.last_30, r.prev_30);
+      const cell = (v) => el('td', { cls: v == null ? 'muted' : v >= 0 ? 'good' : 'bad', text: v == null ? 'new' : (v > 0 ? '+' : '') + v + '%' });
+      tb.append(el('tr', {},
+        el('td', { cls: 'l' }, el('span', { cls: 'name' }, el('span', { cls: 'sw', style: 'background:' + a.color }), a.label)),
+        el('td', { text: num(r.today) }), el('td', { text: num(r.last_7) }), cell(c7),
+        el('td', { text: num(r.last_30) }), cell(c30), el('td', { text: num(r.all_time) }),
+        el('td', { text: dayLabel(parseDay(r.since)) })));
+    }
+  }
+
+  function renderLegend() {
+    $('legend').replaceChildren(...ACTIONS.map((a) => el('li', {}, el('span', { cls: 'sw', style: 'background:' + a.color }), a.label)));
+  }
+
+  function axisLeft(svg, y, ml, width) {
+    svg.append('g').attr('transform', `translate(${ml},0)`)
+      .call(d3.axisLeft(y).ticks(5).tickSize(-width).tickFormat(num))
+      .call((g) => g.select('.domain').remove())
+      .call((g) => g.selectAll('.tick line').attr('stroke-dasharray', '2,3'));
+  }
+
+  function renderTimeline() {
+    const box = $('timeline');
+    box.replaceChildren();
+    const keys = ACTIONS.map((a) => a.key);
+    const rows = (data.timeline || []).filter((d) => d.grain === grain);
+    if (!rows.length) { box.textContent = 'No presses yet.'; return; }
+    let periods = [...new Set(rows.map((d) => d.period))].sort();
+    if (grain === 'day') {
+      const fmt = d3.utcFormat('%Y-%m-%d');
+      periods = d3.utcDay.range(parseDay(periods[0]), d3.utcDay.offset(parseDay(periods[periods.length - 1]), 1)).map(fmt);
+    }
+    const byP = new Map(periods.map((p) => [p, Object.fromEntries([['period', p], ...keys.map((k) => [k, 0])])]));
+    for (const d of rows) { const o = byP.get(d.period); if (o && keys.includes(d.action)) o[d.action] = d.uses; }
+    const series_data = periods.map((p) => byP.get(p));
+    const series = d3.stack().keys(keys)(series_data);
+    const W = Math.max(280, box.clientWidth), H = 280;
+    const y = d3.scaleLinear([0, d3.max(series_data, (d) => d3.sum(keys, (k) => d[k])) || 1], [H - 24, 8]).nice();
+    const m = { t: 8, r: 6, b: 24, l: 12 + 7.5 * num(y.domain()[1]).length };
+    const x = d3.scaleBand(periods, [m.l, W - m.r]).padding(grain === 'day' ? 0.15 : 0.3);
+    const tickFmt = grain === 'month' ? d3.utcFormat('%b %Y') : d3.utcFormat('%-d %b');
+    const tipFmt = grain === 'month' ? d3.utcFormat('%B %Y') : grain === 'week' ? (dt) => 'Week of ' + dayLabel(dt) : d3.utcFormat('%a %-d %b %Y');
+    const every = Math.max(1, Math.ceil(periods.length / Math.max(1, Math.floor((W - m.l - m.r) / 62))));
+    const svg = d3.select(box).append('svg').attr('width', W).attr('height', H).attr('role', 'img').attr('aria-label', 'Presses per ' + grain + ' by feature');
+    axisLeft(svg, y, m.l, W - m.l - m.r);
+    svg.append('g').attr('transform', `translate(0,${H - m.b})`)
+      .call(d3.axisBottom(x).tickValues(periods.filter((_, i) => i % every === 0)).tickFormat((p) => tickFmt(parseDay(p))).tickSizeOuter(0));
+    svg.append('g').selectAll('g').data(series).join('g').style('fill', (s) => actionOf(s.key).color)
+      .selectAll('rect').data((s) => s).join('rect')
+      .attr('x', (d) => x(d.data.period)).attr('width', x.bandwidth())
+      .attr('y', (d) => y(d[1])).attr('height', (d) => Math.max(0, y(d[0]) - y(d[1])));
+    const tip = tooltip(box);
+    svg.append('g').selectAll('rect').data(series_data).join('rect')
+      .attr('x', (d) => x(d.period) - (x.step() - x.bandwidth()) / 2).attr('width', x.step())
+      .attr('y', m.t).attr('height', H - m.b - m.t).style('fill', 'transparent')
+      .on('pointermove', (ev, d) => {
+        const r = ACTIONS.filter((a) => d[a.key] > 0).map((a) => [a.label, num(d[a.key])]);
+        r.push(['Total', num(d3.sum(keys, (k) => d[k]))]);
+        tip.show(ev, tipFmt(parseDay(d.period)), r);
+      })
+      .on('pointerleave', tip.hide);
+  }
+  document.querySelectorAll('#grain button').forEach((b) => b.addEventListener('click', () => {
+    grain = b.dataset.g;
+    document.querySelectorAll('#grain button').forEach((x) => x.classList.toggle('on', x === b));
+    if (data) renderTimeline();
+  }));
+
+  function renderTodayHours() {
+    const box = $('todayHours');
+    box.replaceChildren();
+    const rows = data.today_hourly || [];
+    if (!rows.length) { box.textContent = 'No data.'; return; }
+    const W = Math.max(260, box.clientWidth), H = 240;
+    const y = d3.scaleLinear([0, d3.max(rows, (d) => Math.max(d.today, d.typical_day || 0)) || 1], [H - 24, 8]).nice();
+    const m = { t: 8, r: 6, b: 24, l: 12 + 7.5 * num(y.domain()[1]).length };
+    const x = d3.scaleBand(rows.map((d) => d.hour), [m.l, W - m.r]).padding(0.2);
+    const every = Math.max(1, Math.ceil(rows.length / Math.max(1, Math.floor((W - m.l - m.r) / 30))));
+    const svg = d3.select(box).append('svg').attr('width', W).attr('height', H).attr('role', 'img').attr('aria-label', 'Presses per hour today vs a typical day');
+    axisLeft(svg, y, m.l, W - m.l - m.r);
+    svg.append('g').attr('transform', `translate(0,${H - m.b})`)
+      .call(d3.axisBottom(x).tickValues(rows.map((d) => d.hour).filter((_, i) => i % every === 0)).tickFormat((h) => String(h).padStart(2, '0')).tickSizeOuter(0));
+    svg.append('g').selectAll('rect').data(rows).join('rect')
+      .attr('x', (d) => x(d.hour)).attr('width', x.bandwidth())
+      .attr('y', (d) => y(d.today)).attr('height', (d) => y(0) - y(d.today)).attr('rx', 2)
+      .style('fill', 'var(--accent)');
+    svg.append('path').datum(rows)
+      .attr('d', d3.line().x((d) => x(d.hour) + x.bandwidth() / 2).y((d) => y(d.typical_day || 0)))
+      .style('fill', 'none').style('stroke', 'var(--c-ref)').style('stroke-width', 2).style('stroke-dasharray', '4,3');
+    const tip = tooltip(box);
+    svg.append('g').selectAll('rect').data(rows).join('rect')
+      .attr('x', (d) => x(d.hour) - (x.step() - x.bandwidth()) / 2).attr('width', x.step())
+      .attr('y', m.t).attr('height', H - m.b - m.t).style('fill', 'transparent')
+      .on('pointermove', (ev, d) => tip.show(ev, hour(d.hour) + '–' + hour(d.hour + 1) + ' IST', [['Today', num(d.today)], ['Typical day', d3.format(',.1f')(d.typical_day || 0)]]))
+      .on('pointerleave', tip.hide);
+  }
+
+  function renderHeatmap() {
+    const box = $('heatmap');
+    box.replaceChildren();
+    const rows = (data.hourly || []).map((d) => ({ w: d.weekday, h: d.hour, v: d.uses }));
+    if (!rows.length) { box.textContent = 'No presses in the last 30 days.'; $('peak').textContent = ''; return; }
+    const top = rows.reduce((a, b) => (b.v > a.v ? b : a));
+    $('peak').textContent = 'Busiest slot: ' + DAYS[top.w - 1] + ' ' + hour(top.h) + '–' + hour(top.h + 1) + ' (' + num(top.v) + ' presses).';
+    const h0 = Math.min(10, d3.min(rows, (d) => d.h)), h1 = Math.max(21, d3.max(rows, (d) => d.h));
+    const hours = d3.range(h0, h1 + 1);
+    const W = Math.max(260, box.clientWidth), labelW = 36, topPad = 20, cellH = 28;
+    const cw = (W - labelW) / hours.length, H = topPad + 7 * cellH;
+    const max = d3.max(rows, (d) => d.v) || 1;
+    const val = new Map(rows.map((d) => [d.w + '-' + d.h, d.v]));
+    const every = Math.max(1, Math.ceil(24 / cw));
+    const svg = d3.select(box).append('svg').attr('width', W).attr('height', H).attr('role', 'img').attr('aria-label', 'Presses by weekday and hour, last 30 days');
+    svg.append('g').selectAll('text').data(hours.filter((_, i) => i % every === 0)).join('text')
+      .attr('x', (h) => labelW + (h - h0) * cw + cw / 2).attr('y', 12).attr('text-anchor', 'middle').text((h) => String(h).padStart(2, '0'));
+    svg.append('g').selectAll('text').data(DAYS).join('text')
+      .attr('x', 0).attr('y', (_, i) => topPad + i * cellH + cellH / 2).attr('dominant-baseline', 'middle').text((d) => d.slice(0, 3));
+    const cells = [];
+    for (let w = 1; w <= 7; w++) for (const h of hours) cells.push({ w, h, v: val.get(w + '-' + h) || 0 });
+    const tip = tooltip(box);
+    const g = svg.append('g').selectAll('g').data(cells).join('g')
+      .attr('transform', (d) => `translate(${labelW + (d.h - h0) * cw},${topPad + (d.w - 1) * cellH})`);
+    g.append('rect').attr('x', 1).attr('y', 1).attr('width', Math.max(0, cw - 2)).attr('height', cellH - 2).attr('rx', 3)
+      .style('fill', (d) => (d.v ? 'var(--accent)' : 'var(--grid)'))
+      .style('fill-opacity', (d) => (d.v ? 0.12 + 0.88 * (d.v / max) : 0.6))
+      .on('pointermove', (ev, d) => tip.show(ev, DAYS[d.w - 1] + ', ' + hour(d.h) + '–' + hour(d.h + 1), [['Presses', num(d.v)]]))
+      .on('pointerleave', tip.hide);
+    if (cw >= 30) {
+      g.filter((d) => d.v > 0).append('text')
+        .attr('x', cw / 2).attr('y', cellH / 2).attr('text-anchor', 'middle').attr('dominant-baseline', 'middle')
+        .attr('pointer-events', 'none').style('font-size', '10px')
+        .style('fill', (d) => (d.v / max > 0.55 ? '#fff' : 'var(--fg)'))
+        .text((d) => short(d.v));
+    }
+  }
+
+  function renderButtons() {
+    const box = $('buttons');
+    box.replaceChildren();
+    const rows = (data.buttons || []).filter((d) => d.last_30 > 0).sort((a, b) => b.last_30 - a.last_30 || b.all_time - a.all_time);
+    if (!rows.length) { box.textContent = 'No presses logged by version 5.4 in the last 30 days.'; return; }
+    const W = Math.max(260, box.clientWidth), rowH = 30, labelW = Math.min(180, W * 0.42), valueW = 60;
+    const x = d3.scaleLinear([0, d3.max(rows, (d) => d.last_30)], [0, Math.max(10, W - labelW - valueW)]);
+    const svg = d3.select(box).append('svg').attr('width', W).attr('height', rows.length * rowH).attr('role', 'img').attr('aria-label', 'Presses per button, last 30 days');
+    const tip = tooltip(box);
+    const g = svg.selectAll('g').data(rows).join('g').attr('transform', (_, i) => `translate(0,${i * rowH})`);
+    g.append('text').attr('class', 'lbl').attr('x', 0).attr('y', rowH / 2).attr('dominant-baseline', 'middle').text((d) => d.button);
+    g.append('rect').attr('x', labelW).attr('y', 6).attr('height', rowH - 12).attr('rx', 3)
+      .attr('width', (d) => Math.max(2, x(d.last_30))).style('fill', (d) => actionOf(d.action).color);
+    g.append('text').attr('x', (d) => labelW + Math.max(2, x(d.last_30)) + 6).attr('y', rowH / 2).attr('dominant-baseline', 'middle').text((d) => num(d.last_30));
+    g.append('rect').attr('width', W).attr('height', rowH).style('fill', 'transparent')
+      .on('pointermove', (ev, d) => tip.show(ev, d.button, [
+        ['Feature', actionOf(d.action).label], ['Last 7 days', num(d.last_7)], ['Last 30 days', num(d.last_30)],
+        ['All time', num(d.all_time)], ['BDAs using it', num(d.people)]]))
+      .on('pointerleave', tip.hide);
+  }
+
+  // Redraw charts when the width changes.
+  let lastW = 0;
+  window.addEventListener('resize', () => {
+    clearTimeout(window.__crmResize);
+    window.__crmResize = setTimeout(() => {
+      if (data && Math.abs(document.body.clientWidth - lastW) > 4) { lastW = document.body.clientWidth; renderAll(); }
+    }, 150);
+  });
+
+  // ---- Start ---------------------------------------------------------------
+  const p = savedPass();
+  if (p) load(p, true); else showLock();
+})();
+</script>
+</body>
+</html>
