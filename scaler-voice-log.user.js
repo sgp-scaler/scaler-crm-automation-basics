@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scaler CRM - Voice Log (pilot)
 // @namespace    http://tampermonkey.net/
-// @version      0.5
+// @version      0.6
 // @description  Speak your call summary (live text you can edit) → Log → AI fills the Call Attempted form in front of you → you press Submit
 // @match        https://sales.crm.scaler.com/*
 // @updateURL    https://raw.githubusercontent.com/sgp-scaler/crm-assistant/main/scaler-voice-log.user.js
@@ -17,9 +17,9 @@
     window.__SCALER_VOICE_LOG__ = true;
 
     // ---------------- Settings ----------------
-    const SCRIPT_VERSION = 'voice-0.5';
+    const SCRIPT_VERSION = 'voice-0.6';
     const VOICE_LOG_URL = 'https://zisxaykwhdfxvitbgsjq.supabase.co/functions/v1/voice-log';
-    const PILOT_KEY = '';            // only if the VOICE_LOG_PILOT_KEY secret is set in Supabase
+    const PILOT_KEY_STORE = 'svl.pilotKey';   // team password, typed once per browser (never stored in this file)
     const MAX_SECONDS = 180;         // mic pauses itself after 3 minutes of listening
     const SAMPLE_RATE = 16000;
     const CLIP_MIN = 2.5;            // a clip is sent at the first pause after this many seconds…
@@ -81,17 +81,73 @@
         item.classList.add('svl-lit');
     }
 
+    // Who is using it: name + email from the CRM's avatar menu (top right), saved for later page loads.
+    // Same storage key as the main CRM script, so either script keeps it fresh.
+    const IDENTITY_KEY = 'scalerCrm.identity';
+    const USER_INFO_SELECTOR = '[class*="_userInfoContent_"]';
+    function readIdentityFromMenu() {
+        const box = document.querySelector(USER_INFO_SELECTOR);
+        if (!box) return null;
+        const name = box.querySelector('[class*="_nameTitle_"]')?.textContent.trim() || '';
+        const email = [...box.querySelectorAll('span')].map(s => s.textContent.trim())
+            .find(t => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(t)) || '';
+        return name || email ? { name, email: email.toLowerCase() } : null;
+    }
     function identity() {
+        const fromPage = readIdentityFromMenu();
+        if (fromPage) return fromPage;
         try {
-            const saved = JSON.parse(localStorage.getItem('scalerCrm.identity') || 'null'); // written by the main script
+            const saved = JSON.parse(localStorage.getItem(IDENTITY_KEY) || 'null');
             if (saved && (saved.name || saved.email)) return saved;
         } catch (e) { /* ignore */ }
-        const box = document.querySelector('[class*="_userInfoContent_"]');
-        const name = box?.querySelector('[class*="_nameTitle_"]')?.textContent.trim() || '';
-        const email = [...(box?.querySelectorAll('span') || [])].map(s => s.textContent.trim())
-            .find(t => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(t)) || '';
-        return { name, email: email.toLowerCase() };
+        return { name: '', email: '' };
     }
+    // Once per page load: open the avatar menu invisibly, read name + email, close it.
+    async function probeIdentity() {
+        let info = readIdentityFromMenu();
+        if (!info) {
+            const findAvatar = () => [...document.querySelectorAll('button.ant-dropdown-trigger')]
+                .find(b => isVisible(b) && b.querySelector('.ant-avatar')) || null;
+            const avatar = await waitFor(findAvatar, 'CRM avatar button', 20000).catch(() => null);
+            if (!avatar) return;
+            const isOpen = () => {
+                const d = document.querySelector(USER_INFO_SELECTOR)?.closest('.ant-dropdown');
+                return !!d && !d.classList.contains('ant-dropdown-hidden') && isVisible(d);
+            };
+            const hide = document.createElement('style');
+            hide.textContent = `.ant-dropdown:has(${USER_INFO_SELECTOR}) { opacity: 0 !important; pointer-events: none !important; transition: none !important; }`;
+            document.head.appendChild(hide);
+            try {
+                avatar.click();
+                info = await waitFor(readIdentityFromMenu, 'user info', 3000).catch(() => null);
+            } finally {
+                if (isOpen()) avatar.click();
+                await waitFor(() => !isOpen(), 'menu to close', 1500).catch(() => {
+                    document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+                    document.body.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+                });
+                await sleep(400);
+                hide.remove();
+            }
+        }
+        if (info) {
+            try { localStorage.setItem(IDENTITY_KEY, JSON.stringify(info)); } catch (e) { /* ignore */ }
+            console.log(LOG, 'using as', info.name, info.email);
+        }
+    }
+
+    // Team password: asked once, remembered in this browser. Cleared when the server says it is wrong.
+    function pilotKey() { try { return localStorage.getItem(PILOT_KEY_STORE) || ''; } catch (e) { return ''; } }
+    function askPilotKey(again) {
+        const typed = window.prompt(again
+            ? 'Voice Log: that team password did not work (it may have changed). Enter the current one:'
+            : 'Voice Log: enter the team password (ask your manager). You only need to do this once.');
+        const key = (typed || '').trim();
+        try { if (key) localStorage.setItem(PILOT_KEY_STORE, key); } catch (e) { /* ignore */ }
+        return key;
+    }
+    let pilotKeyWasWrong = false;
+    function forgetPilotKey() { pilotKeyWasWrong = true; try { localStorage.removeItem(PILOT_KEY_STORE); } catch (e) { /* ignore */ } }
 
     // ---------------- CRM form helpers ----------------
     function findButton(text, root = document) {
@@ -626,9 +682,13 @@
         try {
             const res = await fetch(VOICE_LOG_URL, {
                 method: 'POST', body: form, signal: controller.signal,
-                headers: PILOT_KEY ? { 'x-pilot-key': PILOT_KEY } : {}
+                headers: pilotKey() ? { 'x-pilot-key': pilotKey() } : {}
             });
             const body = await res.json().catch(() => ({}));
+            if (res.status === 401 && body.code === 'bad_pilot_key') {
+                forgetPilotKey();
+                throw new Error('Team password missing or wrong. Close this and press Log call again to enter it.');
+            }
             if (!res.ok) throw new Error(body.error || `Server error ${res.status}`);
             return body;
         } catch (err) {
@@ -746,6 +806,10 @@
 
     // Panel 1: speak (or type); text appears as you go; you can edit it.
     async function openListening(initialText = '') {
+        if (!pilotKey()) {
+            if (!askPilotKey(pilotKeyWasWrong)) return;   // cancelled: nothing opens
+            pilotKeyWasWrong = false;
+        }
         closePanel();
         const s = session = { pending: [], seq: 0, nextToShow: 0, results: {}, failed: 0, closed: false };
         const ui = shell('Starting mic…', false);
@@ -1010,6 +1074,7 @@
             e.preventDefault();
             if (session && !session.logging) runLog(session); else if (!session) openListening();
         });
+        setTimeout(() => probeIdentity().catch(() => {}), 2500);   // read the BDA's name after the CRM has loaded
         console.log(LOG, `ready (${SCRIPT_VERSION})`);
     }
 
